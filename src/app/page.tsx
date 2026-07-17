@@ -1,65 +1,115 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+import React, { useEffect, useState, useCallback } from 'react';
+import { useAuth } from '@/hooks/useAuth';
+import { usePermissions } from '@/hooks/usePermissions';
+import { SummaryCards } from '@/components/dashboard/SummaryCards';
+import { ProjectCard } from '@/components/dashboard/ProjectCard';
+import Link from 'next/link';
+
+export default function DashboardPage() {
+    const { user } = useAuth();
+    const { can, loading: permsLoading } = usePermissions();
+    const [dashboardData, setDashboardData] = useState<any>(null);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+
+    const fetchDashboard = useCallback(async () => {
+        if (!user) return;
+        try {
+            const res = await fetch('/api/dashboard');
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to fetch dashboard');
+            setDashboardData(data.dashboard);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Unknown error');
+        } finally {
+            setLoading(false);
+        }
+    }, [user]);
+
+    useEffect(() => {
+        if (!permsLoading) {
+            if (!can('dashboard', 'view')) {
+                setError("You don't have permission to view the dashboard");
+                setLoading(false);
+                return;
+            }
+            fetchDashboard();
+        }
+    }, [user, permsLoading, can, fetchDashboard]);
+
+    if (permsLoading || loading) {
+        return (
+            <div className="p-8 max-w-7xl mx-auto space-y-8 animate-pulse">
+                <div className="h-8 bg-slate-200 rounded w-1/4"></div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                    {[1,2,3,4].map(i => <div key={i} className="h-32 bg-slate-200 rounded-xl"></div>)}
+                </div>
+                <div className="h-6 bg-slate-200 rounded w-1/6 mt-8"></div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-4">
+                    {[1,2,3].map(i => <div key={i} className="h-64 bg-slate-200 rounded-xl"></div>)}
+                </div>
+            </div>
+        );
+    }
+
+    if (error) {
+        return <div className="p-8 text-red-600 bg-red-50 m-8 rounded-lg">{error}</div>;
+    }
+
+    if (!dashboardData) return null;
+
+    return (
+        <div className="p-8 max-w-7xl mx-auto">
+            <div className="mb-8 flex justify-between items-end">
+                <div>
+                    <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
+                    <p className="text-slate-500 mt-1">Here's your company overview at a glance.</p>
+                </div>
+                {can('projects', 'create') && (
+                    <Link href="/projects" className="bg-brand-600 hover:bg-brand-700 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm shadow-sm">
+                        Go to Projects
+                    </Link>
+                )}
+            </div>
+
+            <SummaryCards 
+                totalProjects={dashboardData.totalActiveProjects}
+                totalBudget={dashboardData.totalBudget}
+                totalSpent={dashboardData.totalSpent}
+                cashPosition={dashboardData.cashPosition}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+            <div className="mt-12">
+                <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-xl font-bold text-slate-900">Active Projects Watchlist</h2>
+                    <Link href="/projects" className="text-sm font-medium text-brand-600 hover:text-brand-800 transition-colors">
+                        View all projects →
+                    </Link>
+                </div>
+                
+                {dashboardData.activeProjects.length === 0 ? (
+                    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
+                        <svg className="w-12 h-12 text-slate-300 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                        </svg>
+                        <h3 className="text-lg font-medium text-slate-900 mb-1">No active projects</h3>
+                        <p className="text-slate-500 mb-4">You don't have any active projects assigned to you.</p>
+                        {can('projects', 'create') && (
+                            <Link href="/projects" className="inline-flex items-center px-4 py-2 bg-brand-50 text-brand-700 font-medium rounded-lg hover:bg-brand-100 transition-colors">
+                                Create your first project
+                            </Link>
+                        )}
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        {dashboardData.activeProjects.map((p: any) => (
+                            <ProjectCard key={p.id} project={p} />
+                        ))}
+                    </div>
+                )}
+            </div>
         </div>
-      </main>
-    </div>
-  );
+    );
 }
