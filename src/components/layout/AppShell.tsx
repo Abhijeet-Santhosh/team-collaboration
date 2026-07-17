@@ -4,6 +4,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import Sidebar from "./Sidebar";
+import ChatWidget from "@/components/chat/ChatWidget";
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
     const { user, loading } = useAuth();
@@ -38,6 +39,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     {children}
                 </main>
             </div>
+            <ChatWidget />
         </div>
     );
 }

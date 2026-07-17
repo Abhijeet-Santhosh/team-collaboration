@@ -1,5 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 
+export const CLAUDE_MODEL = "claude-opus-4-8";
+
 const client = new Anthropic();
 
 export interface ParsedInvoiceLineItem {
@@ -65,7 +67,7 @@ export async function parseInvoiceFile(base64Data: string, mediaType: InvoiceFil
             : { type: "image", source: { type: "base64", media_type: mediaType, data: base64Data } };
 
     const response = await client.messages.create({
-        model: "claude-opus-4-8",
+        model: CLAUDE_MODEL,
         max_tokens: 4096,
         output_config: {
             format: { type: "json_schema", schema: INVOICE_SCHEMA },
