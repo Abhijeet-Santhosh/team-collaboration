@@ -11,7 +11,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();
     const router = useRouter();
 
-    const isPublicPage = pathname === "/login" || pathname === "/signup";
+    const isPublicPage = pathname === "/login" || pathname === "/signup" || pathname === "/forgot-password" || pathname === "/reset-password";
 
     useEffect(() => {
         if (!loading && !user && !isPublicPage) {

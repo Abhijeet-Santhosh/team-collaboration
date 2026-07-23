@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { mkdir, writeFile } from "fs/promises";
 import path from "path";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
 import { isInvoiceFileMediaType } from "@/lib/anthropic";
 
@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic';
 const MAX_SIZE_BYTES = 15 * 1024 * 1024; // 15MB
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.invoices?.view) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -32,7 +32,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.invoices?.create) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });

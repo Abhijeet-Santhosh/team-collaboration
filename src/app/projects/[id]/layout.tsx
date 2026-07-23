@@ -40,9 +40,9 @@ export default function ProjectLayout({
         { name: 'Tasks & Schedule', href: `/projects/${id}/tasks`, section: 'tasks' },
         { name: 'Invoices', href: `/projects/${id}/invoices`, section: 'invoices' },
         { name: 'Man Hours', href: `/projects/${id}/manhours`, section: 'manhours' },
-        { name: 'Revisions', href: `/projects/${id}/revisions`, section: 'revisions' },
         { name: 'Files', href: `/projects/${id}/files`, section: 'files' },
         { name: 'Team', href: `/projects/${id}/team`, section: 'team' },
+        { name: 'Settings', href: `/projects/${id}/settings`, section: 'projects', requireEdit: true },
     ];
 
     if (permsLoading) {
@@ -77,6 +77,9 @@ export default function ProjectLayout({
                     {tabs.map((tab) => {
                         // Check if permission allows viewing this tab
                         if (tab.section !== 'projects' && !can(tab.section as any, 'view')) {
+                            return null;
+                        }
+                        if (tab.requireEdit && !can('projects', 'edit') && !can('projects', 'delete')) {
                             return null;
                         }
 

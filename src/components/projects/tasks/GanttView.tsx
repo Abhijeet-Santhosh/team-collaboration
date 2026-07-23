@@ -1,15 +1,6 @@
 import React, { useState, useMemo } from 'react';
-
-export type Task = {
-    id: string;
-    parentTaskId: string | null;
-    name: string;
-    assignedUserId: string | null;
-    startDate: string | null;
-    endDate: string | null;
-    completionPercent: number;
-    sortOrder: number;
-};
+import { Task } from './types';
+import { useTaskTree, TaskNode } from './useTaskTree';
 
 type GanttViewProps = {
     tasks: Task[];
@@ -21,32 +12,14 @@ type GanttViewProps = {
 export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: GanttViewProps) {
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-    // Build hierarchy
-    const taskTree = useMemo(() => {
-        const map = new Map<string, Task & { children: any[] }>();
-        const roots: any[] = [];
-        
-        tasks.sort((a, b) => a.sortOrder - b.sortOrder).forEach(t => {
-            map.set(t.id, { ...t, children: [] });
-        });
-
-        tasks.forEach(t => {
-            if (t.parentTaskId && map.has(t.parentTaskId)) {
-                map.get(t.parentTaskId)!.children.push(map.get(t.id)!);
-            } else {
-                roots.push(map.get(t.id)!);
-            }
-        });
-
-        return roots;
-    }, [tasks]);
+    const taskTree = useTaskTree(tasks);
 
     const toggleExpand = (id: string) => {
         setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
     };
 
     // Calculate dates for timeline scale
-    const { minDate, maxDate, totalDays } = useMemo(() => {
+    const { minDate, maxDate } = useMemo(() => {
         let min = new Date("2099-01-01").getTime();
         let max = new Date("2000-01-01").getTime();
         let found = false;
@@ -73,10 +46,10 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
             max += 14 * 24 * 60 * 60 * 1000;
         }
 
-        return { minDate: min, maxDate: max, totalDays: Math.ceil((max - min) / (1000 * 60 * 60 * 24)) };
+        return { minDate: min, maxDate: max };
     }, [tasks]);
 
-    const renderTaskRow = (task: any, depth: number) => {
+    const renderTaskRow = (task: TaskNode, depth: number) => {
         const isExpanded = expanded[task.id] !== false; // default true
         const hasChildren = task.children.length > 0;
 
@@ -88,7 +61,7 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
         if (task.startDate) {
             const startT = new Date(task.startDate).getTime();
             leftPercent = Math.max(0, ((startT - minDate) / (maxDate - minDate)) * 100);
-            
+
             if (task.endDate) {
                 const endT = new Date(task.endDate).getTime();
                 widthPercent = Math.max(0.5, ((endT - startT) / (maxDate - minDate)) * 100);
@@ -127,36 +100,39 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                                     {isExpanded ? '▼' : '▶'}
                                 </button>
                             ) : <span className="w-6"></span>}
-                            <input 
+                            {depth > 0 && (
+                                <span className="text-[10px] font-medium text-slate-400 bg-slate-100 rounded px-1.5 py-0.5 mr-2 flex-shrink-0">Sub Task</span>
+                            )}
+                            <input
                                 value={task.name}
                                 onChange={(e) => onUpdateTask(task.id, { name: e.target.value })}
                                 className="font-medium text-sm text-slate-800 bg-transparent border-none focus:ring-1 focus:ring-brand-500 rounded px-1 flex-1 py-1"
                             />
                             <div className="flex items-center opacity-0 group-hover:opacity-100 transition-opacity ml-2">
-                                <button onClick={() => onAddTask(task.id)} className="text-brand-600 hover:text-brand-800 px-1" title="Add Subtask">+</button>
+                                <button onClick={() => onAddTask(task.id)} className="text-brand-600 hover:text-brand-800 px-1" title="Add Sub Task">+</button>
                                 <button onClick={() => onDeleteTask(task.id)} className="text-red-500 hover:text-red-700 px-1" title="Delete">×</button>
                             </div>
                         </div>
                     </div>
                     <div className="min-w-[120px] w-[120px] flex-shrink-0 border-r border-slate-200 px-4 py-2 flex items-center">
-                        <input 
-                            type="date" 
+                        <input
+                            type="date"
                             className="text-xs text-slate-600 bg-transparent w-full cursor-pointer focus:outline-none"
                             value={task.startDate || ''}
                             onChange={(e) => onUpdateTask(task.id, { startDate: e.target.value })}
                         />
                     </div>
                     <div className="min-w-[120px] w-[120px] flex-shrink-0 border-r border-slate-200 px-4 py-2 flex items-center">
-                         <input 
-                            type="date" 
+                         <input
+                            type="date"
                             className="text-xs text-slate-600 bg-transparent w-full cursor-pointer focus:outline-none"
                             value={task.endDate || ''}
                             onChange={(e) => onUpdateTask(task.id, { endDate: e.target.value })}
                         />
                     </div>
                     <div className="min-w-[100px] w-[100px] flex-shrink-0 border-r border-slate-200 px-3 py-2 flex items-center">
-                        <input 
-                            type="number" 
+                        <input
+                            type="number"
                             min="0" max="100"
                             className="text-xs text-slate-800 w-12 text-right bg-slate-100 border-none rounded py-1 focus:ring-1 focus:ring-brand-500 px-1"
                             value={task.completionPercent}
@@ -169,10 +145,10 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                     <div className="flex-1 relative min-w-[800px] bg-slate-50/50">
                         {/* Background timeline grid lines (optional, for visibility) */}
                         {task.startDate && (
-                            <div 
+                            <div
                                 className="absolute top-1.5 bottom-1.5 rounded-sm overflow-hidden shadow-sm hover:ring-1 hover:ring-slate-400 group-hover:opacity-100 transition-all cursor-pointer"
-                                style={{ 
-                                    left: `${leftPercent}%`, 
+                                style={{
+                                    left: `${leftPercent}%`,
                                     width: isMilestone ? '8px' : `${widthPercent}%`,
                                     height: '24px',
                                     transform: isMilestone ? 'rotate(45deg)' : 'none',
@@ -181,7 +157,7 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                                 }}
                             >
                                 {!isMilestone && (
-                                     <div 
+                                     <div
                                         className={`h-full ${barColor} opacity-90`}
                                         style={{ width: `${task.completionPercent}%` }}
                                     ></div>
@@ -191,7 +167,7 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                     </div>
                 </div>
 
-                {isExpanded && task.children.map((child: any) => renderTaskRow(child, depth + 1))}
+                {isExpanded && task.children.map((child) => renderTaskRow(child, depth + 1))}
             </React.Fragment>
         );
     };
@@ -205,7 +181,7 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                 <div className="min-w-[100px] w-[100px] border-r border-slate-200 px-4 py-3">Progress</div>
                 <div className="flex-1 min-w-[800px] px-4 py-3 text-slate-400">Timeline</div>
             </div>
-            
+
             <div className="overflow-auto flex-1 hide-scrollbar">
                 <div className="min-w-max">
                     {taskTree.length === 0 ? (
@@ -216,7 +192,7 @@ export function GanttView({ tasks, onUpdateTask, onDeleteTask, onAddTask }: Gant
                 </div>
             </div>
             <div className="p-3 border-t border-slate-200 bg-slate-50">
-                <button 
+                <button
                     onClick={() => onAddTask(null)}
                     className="text-sm font-medium text-brand-600 hover:text-brand-700 bg-brand-50 px-3 py-1.5 rounded transition-colors border border-brand-100"
                 >

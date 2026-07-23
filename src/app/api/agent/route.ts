@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { runAgentTurn, type ChatMessage } from "@/lib/agentLoop";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     try {

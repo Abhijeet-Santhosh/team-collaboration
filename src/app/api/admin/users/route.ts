@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { randomBytes } from "crypto";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
-import { hashPassword } from "@/lib/passwords";
-import { sendMail, verificationEmailHtml } from "@/lib/mailer";
+import { sendMail } from "@/lib/mailer";
 
 export const dynamic = 'force-dynamic';
 
-const EMAIL_VERIFICATION_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
-
 export async function GET(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.view) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -27,7 +23,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.edit) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -49,26 +45,21 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: "Invalid role" }, { status: 400 });
         }
 
-        const tempPassword = randomBytes(9).toString("base64url");
-        const passwordHash = await hashPassword(tempPassword);
-        const verificationToken = randomBytes(32).toString("hex");
-        const verificationExpires = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
-
+        // Pre-provision a profile row (no auth_user_id yet). When this person signs
+        // up (or signs in with Google) using this same email, the on_auth_user_created
+        // trigger links their new Supabase Auth identity to this row automatically.
         const result = await query(
-            `INSERT INTO users (
-                company_id, role_id, email, password_hash, display_name,
-                status, email_verified, email_verification_token, email_verification_expires
-            ) VALUES ($1, $2, $3, $4, $5, 'active', FALSE, $6, $7)
-            RETURNING id`,
-            [session.companyId, roleId, email.toLowerCase(), passwordHash, displayName, verificationToken, verificationExpires]
+            `INSERT INTO users (company_id, role_id, email, display_name, status, email_verified)
+             VALUES ($1, $2, $3, $4, 'active', FALSE)
+             RETURNING id`,
+            [session.companyId, roleId, email.toLowerCase(), displayName]
         );
 
         const appUrl = process.env.APP_URL || "http://localhost:3000";
-        const verifyLink = `${appUrl}/api/auth/verify-email?token=${verificationToken}`;
         await sendMail(
             email,
             "You've been invited to ODM Projects",
-            `${verificationEmailHtml(verifyLink)}<p>Your temporary password is: <b>${tempPassword}</b></p>`
+            `<p>You've been invited to join a company workspace on ODM Projects.</p><p>Sign up at <a href="${appUrl}/signup">${appUrl}/signup</a> using this email address (or sign in with Google) to activate your account.</p>`
         );
 
         return NextResponse.json({ success: true, id: result.rows[0].id });
@@ -79,7 +70,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.edit) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });

@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { companyId } = session;

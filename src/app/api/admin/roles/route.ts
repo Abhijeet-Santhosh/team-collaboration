@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.view) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.edit) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.admin?.edit) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });

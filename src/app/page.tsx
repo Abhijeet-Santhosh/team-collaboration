@@ -5,12 +5,51 @@ import { useAuth } from '@/hooks/useAuth';
 import { usePermissions } from '@/hooks/usePermissions';
 import { SummaryCards } from '@/components/dashboard/SummaryCards';
 import { ProjectCard } from '@/components/dashboard/ProjectCard';
+import { PortfolioSplitBar } from '@/components/dashboard/PortfolioSplitBar';
+import { TaskStatusCard } from '@/components/dashboard/TaskStatusCard';
+import { ManHoursCard } from '@/components/dashboard/ManHoursCard';
+import { AttentionTasksCard } from '@/components/dashboard/AttentionTasksCard';
 import Link from 'next/link';
+
+type DashboardProject = {
+    id: string;
+    name: string;
+    clientName: string;
+    status: string;
+    originalContractValue: string | number;
+    revisedContractValue: string | number | null;
+    originalStartDate: string | null;
+    originalEndDate: string | null;
+    revisedEndDate: string | null;
+    invoiceCosts: number;
+    laborCosts: number;
+    totalSpent: number;
+    taskCompletionPercent: number;
+    budgetSpentPercent: number;
+    timelinePercent: number;
+    bgHealthStatus: 'green' | 'amber' | 'red';
+};
+
+type DashboardData = {
+    totalActiveProjects: number;
+    totalBudget: number;
+    totalSpent: number;
+    totalInvoiceCosts: number;
+    totalLaborCosts: number;
+    cashPosition: number;
+    activeProjects: DashboardProject[];
+    taskStats: { todo: number; inProgress: number; done: number; overdue: number };
+    manHours: { totalHours: number; totalCost: number; byProject: { projectId: string; projectName: string; hours: number; cost: number }[] };
+    attentionTasks: {
+        id: string; name: string; projectId: string; projectName: string;
+        endDate: string; status: 'todo' | 'in_progress' | 'done'; isOverdue: boolean;
+    }[];
+};
 
 export default function DashboardPage() {
     const { user } = useAuth();
     const { can, loading: permsLoading } = usePermissions();
-    const [dashboardData, setDashboardData] = useState<any>(null);
+    const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
@@ -74,12 +113,26 @@ export default function DashboardPage() {
                 )}
             </div>
 
-            <SummaryCards 
+            <SummaryCards
                 totalProjects={dashboardData.totalActiveProjects}
                 totalBudget={dashboardData.totalBudget}
                 totalSpent={dashboardData.totalSpent}
                 cashPosition={dashboardData.cashPosition}
             />
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+                <PortfolioSplitBar
+                    projects={dashboardData.activeProjects.map((p) => ({
+                        id: p.id,
+                        name: p.name,
+                        revenue: parseFloat(String(p.revisedContractValue)) || parseFloat(String(p.originalContractValue)) || 0,
+                        expense: p.totalSpent,
+                    }))}
+                />
+                <TaskStatusCard stats={dashboardData.taskStats} />
+                <ManHoursCard manHours={dashboardData.manHours} />
+                <AttentionTasksCard tasks={dashboardData.attentionTasks} />
+            </div>
 
             <div className="mt-12">
                 <div className="flex justify-between items-center mb-6">
@@ -104,7 +157,7 @@ export default function DashboardPage() {
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {dashboardData.activeProjects.map((p: any) => (
+                        {dashboardData.activeProjects.map((p) => (
                             <ProjectCard key={p.id} project={p} />
                         ))}
                     </div>

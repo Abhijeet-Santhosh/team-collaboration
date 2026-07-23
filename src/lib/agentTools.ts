@@ -1,8 +1,8 @@
-import { randomBytes } from "crypto";
-import { query } from "./postgres";
-import { hashPassword } from "./passwords";
-import { sendMail, verificationEmailHtml } from "./mailer";
-import type { SessionUser } from "./session";
+import { unlink } from "fs/promises";
+import path from "path";
+import { query, getClient } from "./postgres";
+import { sendMail } from "./mailer";
+import type { SessionUser } from "./auth";
 
 export type ToolDefinition = {
     name: string;
@@ -73,6 +73,31 @@ export const TOOLS: ToolDefinition[] = [
                 costPerHourRate: { type: "number", description: "Overrides the company default cost/hour for this project" },
             },
             required: ["name", "clientName"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "update_project_status",
+        description: "Mark a project active or inactive.",
+        input_schema: {
+            type: "object",
+            properties: {
+                projectId: { type: "string" },
+                status: { type: "string", enum: ["active", "inactive"] },
+            },
+            required: ["projectId", "status"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "delete_project",
+        description: "Permanently delete a project and everything under it: tasks, invoices, man hours, revisions, and team assignments.",
+        sensitive: true,
+        previewDescription: (input) => `This will permanently delete project ${input.projectId} along with all of its tasks, invoices, man hours, revisions, and team assignments. This cannot be undone.`,
+        input_schema: {
+            type: "object",
+            properties: { projectId: { type: "string" }, ...MODE_PROPERTY },
+            required: ["projectId", "mode"],
             additionalProperties: false,
         },
     },
@@ -180,8 +205,94 @@ export const TOOLS: ToolDefinition[] = [
         },
     },
     {
+        name: "list_files",
+        description: "List files and folders in a project (flat list — use parentId/isFolder on each row to work out the tree). Does not support uploading new files; that's UI-only.",
+        input_schema: {
+            type: "object",
+            properties: { projectId: { type: "string" } },
+            required: ["projectId"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "create_folder",
+        description: "Create a folder in a project's Files section.",
+        input_schema: {
+            type: "object",
+            properties: {
+                projectId: { type: "string" },
+                name: { type: "string" },
+                parentId: { type: "string", description: "Folder id to nest inside; omit for the project root" },
+            },
+            required: ["projectId", "name"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "move_file",
+        description: "Move a file or folder to a different folder, or back to the project root.",
+        input_schema: {
+            type: "object",
+            properties: {
+                projectId: { type: "string" },
+                fileId: { type: "string" },
+                destinationId: { type: ["string", "null"], description: "Destination folder id, or null to move to the project root" },
+            },
+            required: ["projectId", "fileId", "destinationId"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "delete_file",
+        description: "Permanently delete a file, or a folder and everything inside it.",
+        sensitive: true,
+        previewDescription: (input) => `This will permanently delete file/folder ${input.fileId}. If it's a folder, everything inside it goes too. This cannot be undone.`,
+        input_schema: {
+            type: "object",
+            properties: { projectId: { type: "string" }, fileId: { type: "string" }, ...MODE_PROPERTY },
+            required: ["projectId", "fileId", "mode"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "list_team",
+        description: "List a project's team: both app users and external contacts (people without app accounts).",
+        input_schema: {
+            type: "object",
+            properties: { projectId: { type: "string" } },
+            required: ["projectId"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "add_team_member",
+        description: "Add someone to a project's team. Pass userId to add an existing app user, or externalName (plus optional externalEmail/externalTitle) to add someone who isn't an app user.",
+        input_schema: {
+            type: "object",
+            properties: {
+                projectId: { type: "string" },
+                userId: { type: "string" },
+                externalName: { type: "string" },
+                externalEmail: { type: "string" },
+                externalTitle: { type: "string", description: "e.g. job title or company, for external contacts" },
+            },
+            required: ["projectId"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "remove_team_member",
+        description: "Remove someone (app user or external contact) from a project's team.",
+        input_schema: {
+            type: "object",
+            properties: { projectId: { type: "string" }, assignmentId: { type: "string" } },
+            required: ["projectId", "assignmentId"],
+            additionalProperties: false,
+        },
+    },
+    {
         name: "get_dashboard",
-        description: "Get company-wide KPIs: active project count, total budget/spend, cash position, and per-project health.",
+        description: "Get company-wide KPIs: active project count, budget/spend (split into invoice vs labor costs), cash position, per-project health, task status breakdown (todo/in progress/done + overdue count), tasks needing attention (overdue and soon-due), and man hours (total + by project).",
         input_schema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
@@ -400,6 +511,49 @@ export const HANDLERS: Record<string, ToolHandler> = {
         return { project: result.rows[0] };
     },
 
+    async update_project_status(session, input) {
+        requirePermission(session, "projects", "edit");
+        if (input.status !== "active" && input.status !== "inactive") throw new Error("status must be 'active' or 'inactive'");
+        const result = await query(
+            `UPDATE projects SET status = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3 RETURNING id, status`,
+            [input.status, input.projectId, session.companyId]
+        );
+        if (result.rowCount === 0) return { error: "Project not found" };
+        return { project: result.rows[0] };
+    },
+
+    async delete_project(session, input) {
+        const tool = TOOLS.find((t) => t.name === "delete_project")!;
+        return withConfirmation(tool, input, async () => {
+            requirePermission(session, "projects", "delete");
+            const { companyId } = session;
+            const client = await getClient();
+            try {
+                await client.query("BEGIN");
+                await client.query(`DELETE FROM tasks WHERE project_id = $1 AND company_id = $2`, [input.projectId, companyId]);
+                await client.query(`DELETE FROM invoices WHERE project_id = $1 AND company_id = $2`, [input.projectId, companyId]);
+                await client.query(`DELETE FROM manhours WHERE project_id = $1 AND company_id = $2`, [input.projectId, companyId]);
+                await client.query(`DELETE FROM revisions WHERE project_id = $1 AND company_id = $2`, [input.projectId, companyId]);
+                await client.query(`DELETE FROM project_assignments WHERE project_id = $1 AND company_id = $2`, [input.projectId, companyId]);
+                const result = await client.query(
+                    `DELETE FROM projects WHERE id = $1 AND company_id = $2 RETURNING id`,
+                    [input.projectId, companyId]
+                );
+                if (result.rowCount === 0) {
+                    await client.query("ROLLBACK");
+                    return { error: "Project not found" };
+                }
+                await client.query("COMMIT");
+                return { success: true };
+            } catch (err) {
+                await client.query("ROLLBACK");
+                throw err;
+            } finally {
+                client.release();
+            }
+        });
+    },
+
     async list_tasks(session, input) {
         const result = await query(
             `SELECT id, parent_task_id as "parentTaskId", name, assigned_user_id as "assignedUserId",
@@ -520,6 +674,167 @@ export const HANDLERS: Record<string, ToolHandler> = {
         });
     },
 
+    async list_files(session, input) {
+        requirePermission(session, "files", "view");
+        const result = await query(
+            `SELECT f.id, f.parent_id as "parentId", f.is_folder as "isFolder", f.name,
+                f.file_url as "fileUrl", f.file_type as "fileType", f.file_size as "fileSize",
+                f.created_at as "createdAt", u.display_name as "uploadedByName"
+             FROM project_files f
+             LEFT JOIN users u ON u.id = f.uploaded_by
+             WHERE f.project_id = $1 AND f.company_id = $2
+             ORDER BY f.is_folder DESC, f.name ASC`,
+            [input.projectId, session.companyId]
+        );
+        return { files: result.rows };
+    },
+
+    async create_folder(session, input) {
+        requirePermission(session, "files", "create");
+        if (!input.name) throw new Error("name is required");
+
+        let parentFolderId: string | null = null;
+        if (input.parentId) {
+            const parentCheck = await query(
+                `SELECT id FROM project_files WHERE id = $1 AND project_id = $2 AND company_id = $3 AND is_folder = TRUE`,
+                [input.parentId, input.projectId, session.companyId]
+            );
+            if (parentCheck.rows.length === 0) throw new Error("Parent folder not found");
+            parentFolderId = input.parentId;
+        }
+
+        const result = await query(
+            `INSERT INTO project_files (id, company_id, project_id, parent_id, is_folder, name, uploaded_by)
+             VALUES (gen_random_uuid(), $1, $2, $3, TRUE, $4, $5)
+             RETURNING id, parent_id as "parentId", is_folder as "isFolder", name, created_at as "createdAt"`,
+            [session.companyId, input.projectId, parentFolderId, input.name.trim(), session.uid]
+        );
+        return { folder: result.rows[0] };
+    },
+
+    async move_file(session, input) {
+        requirePermission(session, "files", "edit");
+        const { companyId } = session;
+        const destinationId: string | null = input.destinationId || null;
+
+        if (destinationId === input.fileId) throw new Error("A folder can't be moved into itself");
+
+        if (destinationId) {
+            const destCheck = await query(
+                `SELECT id FROM project_files WHERE id = $1 AND project_id = $2 AND company_id = $3 AND is_folder = TRUE`,
+                [destinationId, input.projectId, companyId]
+            );
+            if (destCheck.rows.length === 0) throw new Error("Destination folder not found");
+
+            const subtree = await query(
+                `WITH RECURSIVE subtree AS (
+                    SELECT id FROM project_files WHERE id = $1 AND project_id = $2 AND company_id = $3
+                    UNION ALL
+                    SELECT pf.id FROM project_files pf INNER JOIN subtree s ON pf.parent_id = s.id
+                )
+                SELECT id FROM subtree WHERE id = $4`,
+                [input.fileId, input.projectId, companyId, destinationId]
+            );
+            if (subtree.rows.length > 0) throw new Error("Can't move a folder into its own subfolder");
+        }
+
+        const result = await query(
+            `UPDATE project_files SET parent_id = $1 WHERE id = $2 AND project_id = $3 AND company_id = $4
+             RETURNING id, name, parent_id as "parentId"`,
+            [destinationId, input.fileId, input.projectId, companyId]
+        );
+        if (result.rowCount === 0) return { error: "File or folder not found" };
+        return { file: result.rows[0] };
+    },
+
+    async delete_file(session, input) {
+        const tool = TOOLS.find((t) => t.name === "delete_file")!;
+        return withConfirmation(tool, input, async () => {
+            requirePermission(session, "files", "delete");
+            const { companyId } = session;
+
+            const subtreeResult = await query(
+                `WITH RECURSIVE subtree AS (
+                    SELECT id, file_url, is_folder FROM project_files WHERE id = $1 AND project_id = $2 AND company_id = $3
+                    UNION ALL
+                    SELECT pf.id, pf.file_url, pf.is_folder FROM project_files pf
+                    INNER JOIN subtree s ON pf.parent_id = s.id
+                )
+                SELECT id, file_url as "fileUrl", is_folder as "isFolder" FROM subtree`,
+                [input.fileId, input.projectId, companyId]
+            );
+            if (subtreeResult.rows.length === 0) return { error: "Not found" };
+
+            const ids = subtreeResult.rows.map((r) => r.id);
+            const fileUrls = subtreeResult.rows.filter((r) => !r.isFolder && r.fileUrl).map((r) => r.fileUrl as string);
+
+            await query(`DELETE FROM project_files WHERE id = ANY($1::uuid[]) AND company_id = $2`, [ids, companyId]);
+            await Promise.all(fileUrls.map((url) => unlink(path.join(process.cwd(), "public", url)).catch(() => {})));
+
+            return { success: true };
+        });
+    },
+
+    async list_team(session, input) {
+        requirePermission(session, "team", "view");
+        const result = await query(
+            `SELECT pa.id, pa.is_external as "isExternal", pa.user_id as "userId",
+                COALESCE(u.display_name, pa.external_name) as name,
+                COALESCE(u.email, pa.external_email) as email,
+                pa.external_title as "title", pa.created_at as "createdAt"
+             FROM project_assignments pa
+             LEFT JOIN users u ON u.id = pa.user_id
+             WHERE pa.project_id = $1 AND pa.company_id = $2
+             ORDER BY pa.is_external ASC, name ASC`,
+            [input.projectId, session.companyId]
+        );
+        return { team: result.rows };
+    },
+
+    async add_team_member(session, input) {
+        requirePermission(session, "team", "create");
+        const { companyId } = session;
+
+        if (input.userId) {
+            const userCheck = await query(`SELECT id, display_name as name, email FROM users WHERE id = $1 AND company_id = $2`, [input.userId, companyId]);
+            if (userCheck.rows.length === 0) throw new Error("User not found");
+
+            const existing = await query(`SELECT id FROM project_assignments WHERE project_id = $1 AND user_id = $2`, [input.projectId, input.userId]);
+            if (existing.rows.length > 0) throw new Error("This user is already on the team");
+
+            const result = await query(
+                `INSERT INTO project_assignments (id, company_id, project_id, user_id, is_external)
+                 VALUES (gen_random_uuid(), $1, $2, $3, FALSE)
+                 RETURNING id, is_external as "isExternal", user_id as "userId", created_at as "createdAt"`,
+                [companyId, input.projectId, input.userId]
+            );
+            return { member: { ...result.rows[0], name: userCheck.rows[0].name, email: userCheck.rows[0].email, title: null } };
+        }
+
+        if (input.externalName) {
+            const result = await query(
+                `INSERT INTO project_assignments (id, company_id, project_id, is_external, external_name, external_email, external_title)
+                 VALUES (gen_random_uuid(), $1, $2, TRUE, $3, $4, $5)
+                 RETURNING id, is_external as "isExternal", user_id as "userId",
+                           external_name as name, external_email as email, external_title as "title", created_at as "createdAt"`,
+                [companyId, input.projectId, input.externalName.trim(), input.externalEmail || null, input.externalTitle || null]
+            );
+            return { member: result.rows[0] };
+        }
+
+        throw new Error("Provide either userId or externalName");
+    },
+
+    async remove_team_member(session, input) {
+        requirePermission(session, "team", "delete");
+        const result = await query(
+            `DELETE FROM project_assignments WHERE id = $1 AND project_id = $2 AND company_id = $3`,
+            [input.assignmentId, input.projectId, session.companyId]
+        );
+        if (result.rowCount === 0) return { error: "Not found" };
+        return { success: true };
+    },
+
     async get_dashboard(session) {
         const { companyId, uid, permissions } = session;
         const canViewAll = permissions?.dashboard?.viewAll === true;
@@ -534,7 +849,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
                 (SELECT COALESCE(SUM(amount), 0) FROM (
                     SELECT (jsonb_array_elements(line_items)->>'amount')::decimal as amount
                     FROM invoices WHERE project_id = p.id AND type='incoming'
-                ) sub) + (SELECT COALESCE(SUM(cost), 0) FROM manhours WHERE project_id = p.id) as "totalSpent",
+                ) sub) as "invoiceCosts",
+                (SELECT COALESCE(SUM(cost), 0) FROM manhours WHERE project_id = p.id) as "laborCosts",
                 (SELECT COALESCE(AVG(completion_percent), 0) FROM tasks WHERE project_id = p.id AND parent_task_id IS NULL) as "taskCompletionPercent"
             FROM projects p WHERE p.company_id = $1 AND p.status = 'active'
         `;
@@ -547,9 +863,11 @@ export const HANDLERS: Record<string, ToolHandler> = {
 
         const projectsResult = await query(activeProjectsQuery, params);
         const activeProjects = projectsResult.rows.map((r) => {
+            const invoiceCosts = parseFloat(r.invoiceCosts) || 0;
+            const laborCosts = parseFloat(r.laborCosts) || 0;
+            const totalSpent = invoiceCosts + laborCosts;
             const revisedVal = parseFloat(r.revisedContractValue) || parseFloat(r.originalContractValue) || 0;
-            const spent = parseFloat(r.totalSpent) || 0;
-            const budgetSpentPercent = revisedVal > 0 ? Math.min(100, (spent / revisedVal) * 100) : 0;
+            const budgetSpentPercent = revisedVal > 0 ? Math.min(100, (totalSpent / revisedVal) * 100) : 0;
 
             let timelinePercent = 0;
             if (r.originalStartDate && r.revisedEndDate) {
@@ -565,6 +883,9 @@ export const HANDLERS: Record<string, ToolHandler> = {
 
             return {
                 ...r,
+                invoiceCosts,
+                laborCosts,
+                totalSpent,
                 budgetSpentPercent: Math.round(budgetSpentPercent),
                 timelinePercent: Math.round(timelinePercent),
                 taskCompletionPercent: Math.round(parseFloat(r.taskCompletionPercent)),
@@ -574,10 +895,80 @@ export const HANDLERS: Record<string, ToolHandler> = {
 
         let totalBudget = 0;
         let totalSpent = 0;
+        let totalInvoiceCosts = 0;
+        let totalLaborCosts = 0;
         activeProjects.forEach((p) => {
             totalBudget += parseFloat(p.revisedContractValue) || parseFloat(p.originalContractValue) || 0;
-            totalSpent += parseFloat(p.totalSpent) || 0;
+            totalSpent += p.totalSpent;
+            totalInvoiceCosts += p.invoiceCosts;
+            totalLaborCosts += p.laborCosts;
         });
+
+        const activeProjectIds: string[] = activeProjects.map((p) => p.id);
+
+        type AttentionTask = {
+            id: string; name: string; projectId: string; endDate: string;
+            status: string; completionPercent: number; projectName: string; isOverdue: boolean;
+        };
+        type ManHoursByProject = { projectId: string; projectName: string; hours: number; cost: number };
+
+        const taskStats = { todo: 0, inProgress: 0, done: 0, overdue: 0 };
+        let attentionTasks: AttentionTask[] = [];
+        const manHours: { totalHours: number; totalCost: number; byProject: ManHoursByProject[] } = { totalHours: 0, totalCost: 0, byProject: [] };
+
+        if (activeProjectIds.length > 0) {
+            const taskStatusResult = await query(
+                `SELECT status, COUNT(*)::int as count FROM tasks
+                 WHERE company_id = $1 AND project_id = ANY($2::uuid[]) GROUP BY status`,
+                [companyId, activeProjectIds]
+            );
+            taskStatusResult.rows.forEach((r) => {
+                if (r.status === "todo") taskStats.todo = r.count;
+                else if (r.status === "in_progress") taskStats.inProgress = r.count;
+                else if (r.status === "done") taskStats.done = r.count;
+            });
+
+            const overdueResult = await query(
+                `SELECT COUNT(*)::int as count FROM tasks
+                 WHERE company_id = $1 AND project_id = ANY($2::uuid[])
+                   AND status != 'done' AND end_date IS NOT NULL AND end_date < CURRENT_DATE`,
+                [companyId, activeProjectIds]
+            );
+            taskStats.overdue = overdueResult.rows[0]?.count || 0;
+
+            const attentionResult = await query(
+                `SELECT t.id, t.name, t.project_id as "projectId", t.end_date as "endDate",
+                        t.status, t.completion_percent as "completionPercent"
+                 FROM tasks t
+                 WHERE t.company_id = $1 AND t.project_id = ANY($2::uuid[])
+                   AND t.status != 'done' AND t.end_date IS NOT NULL
+                 ORDER BY (t.end_date < CURRENT_DATE) DESC, t.end_date ASC
+                 LIMIT 8`,
+                [companyId, activeProjectIds]
+            );
+            const projectNameById = new Map(activeProjects.map((p) => [p.id, p.name]));
+            attentionTasks = attentionResult.rows.map((t) => ({
+                ...t,
+                projectName: projectNameById.get(t.projectId) || "Unknown project",
+                isOverdue: new Date(t.endDate).getTime() < new Date(new Date().toDateString()).getTime(),
+            }));
+
+            const manHoursResult = await query(
+                `SELECT project_id as "projectId", COALESCE(SUM(hours_worked), 0) as hours, COALESCE(SUM(cost), 0) as cost
+                 FROM manhours WHERE company_id = $1 AND project_id = ANY($2::uuid[]) GROUP BY project_id`,
+                [companyId, activeProjectIds]
+            );
+            manHours.byProject = manHoursResult.rows
+                .map((r) => ({
+                    projectId: r.projectId,
+                    projectName: projectNameById.get(r.projectId) || "Unknown project",
+                    hours: parseFloat(r.hours) || 0,
+                    cost: parseFloat(r.cost) || 0,
+                }))
+                .sort((a, b) => b.hours - a.hours);
+            manHours.totalHours = manHours.byProject.reduce((sum, p) => sum + p.hours, 0);
+            manHours.totalCost = manHours.byProject.reduce((sum, p) => sum + p.cost, 0);
+        }
 
         let cashPositionQuery = `
             SELECT COALESCE(SUM(CASE WHEN type = 'outgoing' AND is_paid = FALSE THEN total_amount ELSE 0 END), 0) -
@@ -601,7 +992,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
         return {
             dashboard: {
                 totalActiveProjects: activeProjects.length,
-                totalBudget, totalSpent, cashPosition, activeProjects,
+                totalBudget, totalSpent, totalInvoiceCosts, totalLaborCosts, cashPosition, activeProjects,
+                taskStats, attentionTasks, manHours,
             },
         };
     },
@@ -629,25 +1021,20 @@ export const HANDLERS: Record<string, ToolHandler> = {
             const roleCheck = await query("SELECT id FROM roles WHERE id = $1 AND company_id = $2", [input.roleId, session.companyId]);
             if (roleCheck.rows.length === 0) throw new Error("Invalid role");
 
-            const tempPassword = randomBytes(9).toString("base64url");
-            const passwordHash = await hashPassword(tempPassword);
-            const verificationToken = randomBytes(32).toString("hex");
-            const verificationExpires = new Date(Date.now() + 1000 * 60 * 60 * 24);
-
+            // Pre-provision a profile row (no auth_user_id yet). When this person signs
+            // up (or signs in with Google) using this same email, the on_auth_user_created
+            // trigger links their new Supabase Auth identity to this row automatically.
             const result = await query(
-                `INSERT INTO users (
-                    company_id, role_id, email, password_hash, display_name,
-                    status, email_verified, email_verification_token, email_verification_expires
-                ) VALUES ($1, $2, $3, $4, $5, 'active', FALSE, $6, $7) RETURNING id`,
-                [session.companyId, input.roleId, input.email.toLowerCase(), passwordHash, input.displayName, verificationToken, verificationExpires]
+                `INSERT INTO users (company_id, role_id, email, display_name, status, email_verified)
+                 VALUES ($1, $2, $3, $4, 'active', FALSE) RETURNING id`,
+                [session.companyId, input.roleId, input.email.toLowerCase(), input.displayName]
             );
 
             const appUrl = process.env.APP_URL || "http://localhost:3000";
-            const verifyLink = `${appUrl}/api/auth/verify-email?token=${verificationToken}`;
             await sendMail(
                 input.email,
                 "You've been invited to ODM Projects",
-                `${verificationEmailHtml(verifyLink)}<p>Your temporary password is: <b>${tempPassword}</b></p>`
+                `<p>You've been invited to join a company workspace on ODM Projects.</p><p>Sign up at <a href="${appUrl}/signup">${appUrl}/signup</a> using this email address (or sign in with Google) to activate your account.</p>`
             );
 
             return { success: true, id: result.rows[0].id };

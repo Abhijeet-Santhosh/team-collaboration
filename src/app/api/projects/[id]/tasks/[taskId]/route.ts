@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
 
 export const dynamic = 'force-dynamic';
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string, taskId: string }> }) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { companyId } = session;
@@ -18,7 +18,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         let values: any[] = [];
         let i = 1;
 
-        const allowedFields = ["name", "parentTaskId", "assignedUserId", "startDate", "endDate", "completionPercent", "sortOrder"];
+        const allowedFields = ["name", "parentTaskId", "assignedUserId", "startDate", "endDate", "completionPercent", "status", "sortOrder"];
         
         for (const [key, value] of Object.entries(body)) {
             if (allowedFields.includes(key)) {
@@ -68,7 +68,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string, taskId: string }> }) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { companyId } = session;

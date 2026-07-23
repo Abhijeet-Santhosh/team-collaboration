@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { mkdir, writeFile } from "fs/promises";
 import path from "path";
-import { getServerSession } from "@/lib/serverAuth";
+import { getCurrentUser } from "@/lib/auth";
 import { query } from "@/lib/postgres";
 
 export const dynamic = 'force-dynamic';
@@ -10,7 +10,7 @@ const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/s
 const MAX_SIZE_BYTES = 2 * 1024 * 1024; // 2MB
 
 export async function POST(req: NextRequest) {
-    const session = await getServerSession(req);
+    const session = await getCurrentUser(req);
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (!session.permissions?.settings?.edit) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });

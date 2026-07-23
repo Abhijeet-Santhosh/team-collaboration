@@ -48,7 +48,7 @@ CREATE TABLE projects (
   company_id      UUID NOT NULL REFERENCES companies(id),
   name            TEXT NOT NULL,
   client_name     TEXT NOT NULL,
-  status          TEXT DEFAULT 'active' CHECK (status IN ('active', 'on_hold', 'completed')),
+  status          TEXT DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'on_hold', 'completed')),
   original_contract_value  DECIMAL(12,2),
   revised_contract_value   DECIMAL(12,2),
   original_start_date      DATE,
@@ -118,21 +118,48 @@ CREATE TABLE tasks (
   start_date      DATE,
   end_date        DATE,
   completion_percent INTEGER DEFAULT 0 CHECK (completion_percent BETWEEN 0 AND 100),
+  status          TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
   sort_order      INTEGER DEFAULT 0,
   created_at      TIMESTAMP DEFAULT NOW(),
   updated_at      TIMESTAMP DEFAULT NOW()
 );
 
--- Project team assignments (which users are assigned to which projects)
+-- Project files & folders (self-referencing: folders and files share one tree)
+CREATE TABLE project_files (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id      UUID NOT NULL REFERENCES companies(id),
+  project_id      UUID NOT NULL REFERENCES projects(id),
+  parent_id       UUID REFERENCES project_files(id),  -- NULL if at the project root
+  is_folder       BOOLEAN NOT NULL DEFAULT FALSE,
+  name            TEXT NOT NULL,
+  file_url        TEXT,     -- NULL for folders
+  file_type       TEXT,     -- MIME type, NULL for folders
+  file_size       BIGINT,   -- bytes, NULL for folders
+  uploaded_by     UUID REFERENCES users(id),
+  created_at      TIMESTAMP DEFAULT NOW()
+);
+
+-- Project team assignments (which users, or external contacts, are on which project)
 CREATE TABLE project_assignments (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id      UUID NOT NULL REFERENCES companies(id),
   project_id      UUID NOT NULL REFERENCES projects(id),
-  user_id         UUID NOT NULL REFERENCES users(id),
+  user_id         UUID REFERENCES users(id),        -- set when the member is an app user
+  is_external     BOOLEAN NOT NULL DEFAULT FALSE,
+  external_name   TEXT,                              -- set when the member isn't an app user
+  external_email  TEXT,
+  external_title  TEXT,
   created_at      TIMESTAMP DEFAULT NOW(),
-  UNIQUE(project_id, user_id)
+  CHECK (
+    (is_external = FALSE AND user_id IS NOT NULL AND external_name IS NULL)
+    OR
+    (is_external = TRUE AND user_id IS NULL AND external_name IS NOT NULL)
+  )
 );
+CREATE UNIQUE INDEX project_assignments_project_user_unique ON project_assignments(project_id, user_id) WHERE user_id IS NOT NULL;
 
 CREATE INDEX idx_users_company ON users(company_id);
 CREATE INDEX idx_roles_company ON roles(company_id);
 CREATE INDEX idx_sessions_user ON sessions(user_id);
+CREATE INDEX idx_project_files_project ON project_files(project_id);
+CREATE INDEX idx_project_files_parent ON project_files(parent_id);
